@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>English Air Hockey - Transparent</title>
+<style>
+    /* Делаем фон страницы прозрачным */
+    body { 
+        margin:0; 
+        background: transparent; 
+        color:white; 
+        font-family:Arial,sans-serif; 
+        display:flex; 
+        flex-direction:column; 
+        align-items:center; 
+        justify-content:center; 
+        height:100vh; 
+        overflow:hidden;
+    }
+    #ui-top { width:500px; display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+    #topic { color:#00d4ff; font-weight:bold; text-shadow: 1px 1px 2px black; }
+    #score { text-shadow: 1px 1px 2px black; }
+
+    /* Прозрачный холст */
+    canvas { 
+        border:4px solid #444; 
+        background: transparent; 
+        cursor:none; 
+    }
+
+    #overlay, #level-intro {
+        position:absolute; inset:0; background:rgba(0,0,0,.85);
+        display:flex; flex-direction:column; align-items:center; justify-content:center; z-index:10; text-align: center;
+    }
+    #level-intro { background: rgba(0,20,40,.95); display: none; }
+    .mission-box { border: 2px solid #00d4ff; padding: 20px; border-radius: 20px; background: #001a33; width: 350px; }
+    h2 { color: #ff0055; margin-top: 0; }
+    p { font-size: 18px; line-height: 1.5; }
+    button { padding:18px 40px; font-size:24px; background:#00d4ff; color:white; border:none; border-radius:14px; font-weight:bold; cursor:pointer; margin-top: 20px; }
+    .lives-container { display:flex; gap:6px }
+    .life { width:16px; height:16px; border-radius:50%; background:#ff0055; border:2px solid white; }
+    .green { color: #2ecc71; font-weight: bold; }
+    .red { color: #e74c3c; font-weight: bold; }
+</style>
+</head>
+<body>
+
+<div id="ui-top">
+    <div id="lives" class="lives-container"></div>
+    <div id="topic">READY?</div>
+    <div id="score">Score: 0</div>
+</div>
+
+<div style="position:relative">
+    <canvas id="gameCanvas" width="500" height="500"></canvas>
+    
+    <div id="overlay">
+        <h1 id="statusText">AIR HOCKEY</h1>
+        <button onclick="startGame()">START GAME</button>
+    </div>
+
+    <div id="level-intro">
+        <div class="mission-box">
+            <h2 id="mission-title">LEVEL 1</h2>
+            <p>Your Topic is:<br><span id="mission-topic" style="font-size: 28px; color: #00d4ff;">TOPIC</span></p>
+            <p>✅ <span class="green">COLLECT</span> words about <span id="mission-collect">Topic</span></p>
+            <p>🚫 <span class="red">HIT BACK</span> all other words!</p>
+            <button onclick="startLevelFlow()">GO!</button>
+        </div>
+    </div>
+</div>
+
+<div style="margin-top:10px; color: white;">
+🔊 <input id="vol" type="range" min="0" max="1" step="0.1" value="0.5">
+</div>
+
+<script>
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+const imgPuck = new Image(); imgPuck.src = "1.png";
+const imgBG   = new Image(); imgBG.src   = "2.png";
+
+const sounds = {
+    hit:new Audio("1.mp3"), wrong:new Audio("2.mp3"),
+    win:new Audio("3.mp3"), lose:new Audio("4.mp3"),
+    start:new Audio("5.mp3"), next:new Audio("6.mp3")
+};
+
+function play(n){
+    const v=document.getElementById("vol").value;
+    sounds[n].volume=v;
+    sounds[n].currentTime=0;
+    sounds[n].play().catch(()=>{});
+}
+
+const levels = [
+    { t: "Animals", correct: ["cat", "dog", "elephant", "tiger", "lion", "zebra", "horse", "monkey", "rabbit", "panda"], wrong: ["apple", "chair", "car", "book", "pencil", "shirt", "bed", "bread", "rain", "clock"] },
+    { t: "Clothes", correct: ["shirt", "pants", "dress", "hat", "socks", "jacket", "skirt", "coat", "boots", "scarf"], wrong: ["banana", "bus", "nose", "tiger", "tree", "fork", "plate", "milk", "sun", "cow"] },
+    { t: "Fruits", correct: ["apple", "banana", "orange", "grape", "pear", "lemon", "cherry", "peach", "melon", "kiwi"], wrong: ["desk", "leg", "car", "shirt", "brother", "lamp", "ball", "snow", "wolf", "phone"] },
+    { t: "Transport", correct: ["car", "bus", "train", "plane", "bike", "taxi", "ship", "boat", "truck", "rocket"], wrong: ["apple", "sister", "pencil", "green", "ear", "socks", "door", "bird", "cat", "cloud"] },
+    { t: "Colors", correct: ["red", "blue", "green", "yellow", "pink", "black", "white", "orange", "purple", "brown"], wrong: ["dog", "mother", "bread", "jump", "boots", "ship", "book", "table", "ice", "fish"] },
+    { t: "Body Parts", correct: ["arm", "leg", "hand", "foot", "eye", "nose", "ear", "mouth", "head", "finger"], wrong: ["desk", "lemon", "car", "shirt", "father", "blue", "cake", "hat", "bus", "kite"] },
+    { t: "Family", correct: ["mother", "father", "brother", "sister", "grandma", "grandpa", "uncle", "aunt", "cousin", "son"], wrong: ["apple", "tiger", "pink", "train", "shoes", "box", "floor", "star", "goat", "hat"] }
+];
+
+let level=0,score=0,lives=3,active=false,paused=true;
+let pucks=[],spawnIndex=0,spawnTimer=null,mixedWords=[],particles=[];
+
+const mallet={x:250,y:450,r:35};
+
+class Particle {
+    constructor(x, y, text, color) {
+        this.x = x; this.y = y; this.text = text; this.color = color;
+        this.alpha = 1; this.vy = -2;
+    }
+    update() { this.y += this.vy; this.alpha -= 0.02; return this.alpha > 0; }
+    draw() {
+        ctx.save(); ctx.globalAlpha = this.alpha; ctx.fillStyle = this.color;
+        ctx.font = "bold 24px Arial"; ctx.textAlign = "center";
+        ctx.fillText(this.text, this.x, this.y); ctx.restore();
+    }
+}
+
+class Puck{
+    constructor(text,isOdd){
+        this.text=text; this.isOdd=isOdd; this.r=40;
+        this.x=60+Math.random()*380; this.y=-this.r-5;
+        this.vx=(Math.random()-.5)*4; this.vy=2.5 + (level * 0.3); 
+    }
+    update(){
+        if(paused) return true;
+        this.x+=this.vx; this.y+=this.vy;
+        if(this.x<this.r||this.x>500-this.r) this.vx*=-1;
+        const d=Math.hypot(this.x-mallet.x,this.y-mallet.y);
+        if(d<this.r+mallet.r){
+            this.vy=-10; this.vx=(this.x-mallet.x)*0.4;
+            if(this.isOdd) {
+                play("hit"); particles.push(new Particle(this.x, this.y, "+50", "#2ecc71"));
+            } else {
+                score -= 10; if(score<0) score=0; 
+                play("wrong"); updateUI(); 
+                particles.push(new Particle(this.x, this.y, "-10", "#e74c3c"));
+            }
+        }
+        if(this.y<-this.r-10){ if(this.isOdd){ score+=50; updateUI(); } return false; }
+        if(this.y>500+this.r){
+            if(this.isOdd){ 
+                lives--; play("wrong"); updateUI(); 
+                particles.push(new Particle(this.x, 480, "-LIFE", "#e74c3c"));
+                if(lives<=0) endGame(false); 
+            } else { 
+                score+=10; updateUI(); 
+                particles.push(new Particle(this.x, 480, "+10", "#2ecc71"));
+            }
+            return false;
+        }
+        return true;
+    }
+    draw(){
+        if(imgPuck.complete) ctx.drawImage(imgPuck,this.x-this.r,this.y-this.r,this.r*2,this.r*2);
+        ctx.save();
+        ctx.font="bold 22px Arial"; ctx.textAlign="center"; ctx.textBaseline="middle";
+        ctx.strokeStyle = "white"; ctx.lineWidth = 5; ctx.lineJoin = "round";
+        ctx.strokeText(this.text, this.x, this.y);
+        ctx.fillStyle="black"; ctx.fillText(this.text,this.x,this.y);
+        ctx.restore();
+    }
+}
+
+function updateUI(){
+    document.getElementById("score").innerText="Score: "+score;
+    document.getElementById("topic").innerText="Topic: "+levels[level].t;
+    const l=document.getElementById("lives");
+    l.innerHTML="";
+    for(let i=0;i<lives;i++) l.innerHTML+='<div class="life"></div>';
+}
+
+function prepareLevelData(){
+    spawnIndex=0; const lvl = levels[level];
+    const c = lvl.correct.map(txt => ({txt, odd: false}));
+    const w = lvl.wrong.map(txt => ({txt, odd: true}));
+    mixedWords = [...c, ...w].sort(() => Math.random() - 0.5);
+}
+
+function showLevelIntro(){
+    paused = true; active = false;
+    const lvl = levels[level];
+    document.getElementById("level-intro").style.display = "flex";
+    document.getElementById("mission-title").innerText = "LEVEL " + (level + 1);
+    document.getElementById("mission-topic").innerText = lvl.t;
+    document.getElementById("mission-collect").innerText = lvl.t;
+    if(spawnTimer) clearInterval(spawnTimer);
+}
+
+function startLevelFlow(){
+    document.getElementById("level-intro").style.display = "none";
+    active = true; paused = false; prepareLevelData(); updateUI();
+    spawnTimer = setInterval(() => {
+        if(spawnIndex < mixedWords.length){
+            const wordObj = mixedWords[spawnIndex];
+            pucks.push(new Puck(wordObj.txt, wordObj.odd));
+            spawnIndex++;
+        }
+    }, 2000);
+}
+
+function startGame(){
+    level=0; score=0; lives=3; pucks=[]; particles=[];
+    document.getElementById("overlay").style.display="none";
+    play("start"); showLevelIntro();
+}
+
+function checkLevelEnd(){
+    if(active && spawnIndex >= mixedWords.length && pucks.length === 0){
+        level++;
+        if(level >= levels.length) endGame(true);
+        else { play("next"); showLevelIntro(); }
+    }
+}
+
+function endGame(win){
+    active=false; if(spawnTimer) clearInterval(spawnTimer);
+    document.getElementById("overlay").style.display="flex";
+    document.getElementById("statusText").innerText=win?"YOU WIN!":"GAME OVER";
+    play(win?"win":"lose");
+}
+
+function loop(){
+    // Очищаем весь холст для прозрачности
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    
+    // Рисуем фон только если картинка загружена
+    if(imgBG.complete) ctx.drawImage(imgBG,0,0,500,500);
+    
+    if(active || paused){
+        pucks = pucks.filter(p => p.update());
+        pucks.forEach(p => p.draw());
+        particles = particles.filter(p => { const alive = p.update(); p.draw(); return alive; });
+        ctx.beginPath();
+        ctx.arc(mallet.x,mallet.y,mallet.r,0,Math.PI*2);
+        ctx.fillStyle="#ff0055"; ctx.fill();
+        ctx.strokeStyle="white"; ctx.lineWidth=3; ctx.stroke();
+        if(active) checkLevelEnd();
+    }
+    requestAnimationFrame(loop);
+}
+
+canvas.addEventListener("mousemove",e=>{
+    const r=canvas.getBoundingClientRect();
+    mallet.x=e.clientX-r.left;
+    const y=e.clientY-r.top;
+    mallet.y=Math.max(250+mallet.r,Math.min(500-mallet.r,y));
+});
+
+loop();
+</script>
+</body>
+</html>
